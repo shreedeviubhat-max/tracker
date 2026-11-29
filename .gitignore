@@ -1,0 +1,27 @@
+# Environment & Secret files
+.env
+.env.local
+*.env
+
+# Dependencies
+node_modules/
+
+# Uploads & User files
+uploads/
+!uploads/.gitkeep
+
+# SQLite database files & WAL journals
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Nested tracker folder if duplicate
+tracker/
+
+# Logs & temp files
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.DS_Store
+Thumbs.db
