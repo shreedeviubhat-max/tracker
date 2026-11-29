@@ -167,6 +167,19 @@ document.addEventListener('DOMContentLoaded', () => {
     loadFiles();
   }
 
+  // Helper: Safely parse JSON from fetch responses even if hosting returns HTML 404/502
+  async function safeParseJson(res) {
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch (e) {
+      if (!res.ok) {
+        throw new Error(`Server returned error (${res.status}): ${res.statusText || 'The server returned an HTML error page. Please check backend hosting logs.'}`);
+      }
+      throw new Error(`Invalid response received from server: ${text.slice(0, 100)}...`);
+    }
+  }
+
   // 1. Submit Registration Form
   registerForm.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -189,7 +202,7 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'POST',
         body: formData
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to submit registration');
 
       targetEmail = regEmail.value.trim().toLowerCase();
@@ -236,7 +249,7 @@ document.addEventListener('DOMContentLoaded', () => {
           password: loginPassword.value
         })
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Login verification failed');
 
       targetEmail = loginEmail.value.trim().toLowerCase();
@@ -288,7 +301,7 @@ document.addEventListener('DOMContentLoaded', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: targetEmail, mode: authMode })
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error);
 
       startResendCountdown();
@@ -381,7 +394,7 @@ document.addEventListener('DOMContentLoaded', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: targetEmail, token, mode: authMode })
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Verification failed. Incorrect or expired OTP code.');
 
       currentSession = {
@@ -494,7 +507,7 @@ document.addEventListener('DOMContentLoaded', () => {
         headers: getAuthHeaders(),
         body: formData
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to upload');
 
       uploadForm.reset();
@@ -523,7 +536,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const res = await fetch(url, {
         headers: getAuthHeaders()
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error);
 
       renderResults(data.results, query);
