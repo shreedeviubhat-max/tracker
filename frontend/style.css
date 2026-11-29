@@ -50,7 +50,7 @@ body {
   border: 1px solid var(--border);
   box-shadow: var(--shadow-lg);
   width: 100%;
-  max-width: 440px;
+  max-width: 460px;
   padding: 2.25rem 2rem;
   text-align: center;
 }
@@ -118,6 +118,16 @@ body {
   margin-top: 1.25rem;
   font-size: 0.85rem;
   color: var(--text-muted);
+}
+
+.photo-upload-wrapper input[type="file"] {
+  border: 1px dashed var(--border);
+  background: #f8fafc;
+  padding: 8px;
+  border-radius: 8px;
+  width: 100%;
+  font-size: 0.8rem;
+  cursor: pointer;
 }
 
 .input-with-icon {
@@ -305,21 +315,50 @@ body {
 .user-session-bar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   font-size: 0.875rem;
 }
 
 .user-pill {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   background: #f1f5f9;
   border: 1px solid var(--border);
-  padding: 5px 12px;
-  border-radius: 20px;
-  font-weight: 600;
+  padding: 5px 14px;
+  border-radius: 24px;
   color: #1e293b;
-  font-size: 0.825rem;
+}
+
+.user-avatar-small {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 0.85rem;
+  overflow: hidden;
+}
+
+.user-avatar-small img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.user-name-title {
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.user-email-subtitle {
+  font-size: 0.725rem;
+  color: var(--text-muted);
 }
 
 .status-indicator.online {
@@ -485,7 +524,7 @@ label {
   font-weight: normal;
 }
 
-input[type="text"], input[type="email"], textarea {
+input[type="text"], input[type="email"], input[type="tel"], input[type="password"], textarea {
   width: 100%;
   padding: 9px 12px;
   border: 1px solid var(--border);
@@ -496,7 +535,7 @@ input[type="text"], input[type="email"], textarea {
   transition: border-color 0.15s;
 }
 
-input[type="text"]:focus, input[type="email"]:focus, textarea:focus {
+input[type="text"]:focus, input[type="email"]:focus, input[type="tel"]:focus, input[type="password"]:focus, textarea:focus {
   border-color: var(--primary);
 }
 

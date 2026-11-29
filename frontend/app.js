@@ -1,31 +1,45 @@
 // LifeTrace Authentication & Contextual Memory Controller
-// Supports explicit Register vs Login modes, 6-digit OTP jump/paste, countdown resend,
-// and session persistence across multiple devices.
+// Registration: Name, Email, Phone, Password, Photo (Optional) + OTP Verification
+// Login: Name, Email, Phone, Password + OTP Verification
 
 document.addEventListener('DOMContentLoaded', () => {
   const SESSION_STORAGE_KEY = 'lifetrace_session';
   let currentSession = null;
   let authMode = 'register'; // 'register' or 'login'
 
-  // DOM Elements - Auth Mode & Screen
+  // DOM Elements - Screens
   const authScreen = document.getElementById('authScreen');
   const mainAppScreen = document.getElementById('mainAppScreen');
   const authHeading = document.getElementById('authHeading');
   const authSubheading = document.getElementById('authSubheading');
   const tabRegister = document.getElementById('tabRegister');
   const tabLogin = document.getElementById('tabLogin');
-  const emailStep = document.getElementById('emailStep');
-  const otpStep = document.getElementById('otpStep');
-  const emailForm = document.getElementById('emailForm');
-  const authEmailInput = document.getElementById('authEmailInput');
-  const sendOtpBtn = document.getElementById('sendOtpBtn');
-  const sendOtpBtnText = document.getElementById('sendOtpBtnText');
-  const emailHelperText = document.getElementById('emailHelperText');
-  const authAlert = document.getElementById('authAlert');
-  const togglePromptText = document.getElementById('togglePromptText');
-  const toggleAuthModeBtn = document.getElementById('toggleAuthModeBtn');
 
-  // DOM Elements - OTP Screen
+  // Registration Elements
+  const registerStep = document.getElementById('registerStep');
+  const registerForm = document.getElementById('registerForm');
+  const regName = document.getElementById('regName');
+  const regEmail = document.getElementById('regEmail');
+  const regPhone = document.getElementById('regPhone');
+  const regPassword = document.getElementById('regPassword');
+  const regPhoto = document.getElementById('regPhoto');
+  const regSubmitBtn = document.getElementById('regSubmitBtn');
+  const registerAlert = document.getElementById('registerAlert');
+  const toLoginBtn = document.getElementById('toLoginBtn');
+
+  // Login Elements
+  const loginStep = document.getElementById('loginStep');
+  const loginForm = document.getElementById('loginForm');
+  const loginName = document.getElementById('loginName');
+  const loginEmail = document.getElementById('loginEmail');
+  const loginPhone = document.getElementById('loginPhone');
+  const loginPassword = document.getElementById('loginPassword');
+  const loginSubmitBtn = document.getElementById('loginSubmitBtn');
+  const loginAlert = document.getElementById('loginAlert');
+  const toRegisterBtn = document.getElementById('toRegisterBtn');
+
+  // OTP Verification Elements
+  const otpStep = document.getElementById('otpStep');
   const otpFlowTitle = document.getElementById('otpFlowTitle');
   const otpForm = document.getElementById('otpForm');
   const displayTargetEmail = document.getElementById('displayTargetEmail');
@@ -38,11 +52,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const timerText = document.getElementById('timerText');
   const countdownNumber = document.getElementById('countdownNumber');
 
-  // DOM Elements - Dashboard Header
+  // Dashboard Header Profile Elements
+  const activeUserName = document.getElementById('activeUserName');
   const activeUserEmail = document.getElementById('activeUserEmail');
+  const userAvatarContainer = document.getElementById('userAvatarContainer');
   const logoutBtn = document.getElementById('logoutBtn');
 
-  // DOM Elements - Files & Search
+  // Dashboard Memory Files & Search
   const fileInput = document.getElementById('fileInput');
   const detectedFilename = document.getElementById('detectedFilename');
   const userDescription = document.getElementById('userDescription');
@@ -58,7 +74,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const resultsHeader = document.getElementById('resultsHeader');
   const resultsCount = document.getElementById('resultsCount');
 
-  // DOM Elements - Edit Modal
+  // Edit Modal Elements
   const editModal = document.getElementById('editModal');
   const closeModalBtn = document.getElementById('closeModalBtn');
   const cancelEditBtn = document.getElementById('cancelEditBtn');
@@ -81,32 +97,39 @@ document.addEventListener('DOMContentLoaded', () => {
       tabRegister.classList.add('active');
       tabLogin.classList.remove('active');
       authHeading.innerText = 'Create an Account';
-      authSubheading.innerText = 'Register for LifeTrace with secure Email OTP';
-      sendOtpBtnText.innerText = 'Register with OTP';
-      emailHelperText.innerText = "We'll send a 6-digit one-time code to create and verify your account.";
-      togglePromptText.innerText = 'Already registered?';
-      toggleAuthModeBtn.innerText = 'Log In here';
-      verifyOtpBtnText.innerText = 'Verify & Create Account';
+      authSubheading.innerText = 'Register with your profile details & verify email via OTP';
+      registerStep.style.display = 'block';
+      loginStep.style.display = 'none';
+      otpStep.style.display = 'none';
     } else {
       tabLogin.classList.add('active');
       tabRegister.classList.remove('active');
       authHeading.innerText = 'Welcome Back';
-      authSubheading.innerText = 'Enter your registered email to log in';
-      sendOtpBtnText.innerText = 'Log In with OTP';
-      emailHelperText.innerText = "We'll send a 6-digit one-time code to authenticate your existing account.";
-      togglePromptText.innerText = "Don't have an account yet?";
-      toggleAuthModeBtn.innerText = 'Register here';
-      verifyOtpBtnText.innerText = 'Verify & Log In';
+      authSubheading.innerText = 'Enter your name, email, phone & password to log in';
+      registerStep.style.display = 'none';
+      loginStep.style.display = 'block';
+      otpStep.style.display = 'none';
     }
   }
 
   tabRegister.addEventListener('click', () => setAuthMode('register'));
   tabLogin.addEventListener('click', () => setAuthMode('login'));
-  toggleAuthModeBtn.addEventListener('click', () => {
-    setAuthMode(authMode === 'register' ? 'login' : 'register');
-  });
+  toLoginBtn.addEventListener('click', () => setAuthMode('login'));
+  toRegisterBtn.addEventListener('click', () => setAuthMode('register'));
 
-  // Check existing session
+  function clearAlerts() {
+    registerAlert.style.display = 'none';
+    loginAlert.style.display = 'none';
+    otpAlert.style.display = 'none';
+  }
+
+  function showAlert(element, message, type = 'error') {
+    element.className = `auth-alert ${type}`;
+    element.innerText = message;
+    element.style.display = 'block';
+  }
+
+  // Check stored session
   function checkExistingSession() {
     try {
       const stored = localStorage.getItem(SESSION_STORAGE_KEY);
@@ -126,75 +149,67 @@ document.addEventListener('DOMContentLoaded', () => {
   function showAuth() {
     authScreen.style.display = 'flex';
     mainAppScreen.style.display = 'none';
-    emailStep.style.display = 'block';
-    otpStep.style.display = 'none';
     setAuthMode(authMode);
-    clearAlerts();
   }
 
   function showDashboard(user) {
     authScreen.style.display = 'none';
     mainAppScreen.style.display = 'flex';
-    activeUserEmail.innerText = user.email || 'user';
+    activeUserName.innerText = user.name || user.email.split('@')[0];
+    activeUserEmail.innerText = user.email;
+
+    if (user.photo_url) {
+      userAvatarContainer.innerHTML = `<img src="${user.photo_url}" alt="${user.name}" onerror="this.parentElement.innerText='${(user.name || user.email)[0].toUpperCase()}'"/>`;
+    } else {
+      userAvatarContainer.innerText = (user.name || user.email)[0].toUpperCase();
+    }
+
     loadFiles();
   }
 
-  function clearAlerts() {
-    authAlert.style.display = 'none';
-    authAlert.innerText = '';
-    otpAlert.style.display = 'none';
-    otpAlert.innerText = '';
-  }
-
-  function showAlert(element, message, type = 'error') {
-    element.className = `auth-alert ${type}`;
-    element.innerText = message;
-    element.style.display = 'block';
-  }
-
-  // Submit Email Form -> Send OTP
-  emailForm.addEventListener('submit', async (e) => {
+  // 1. Submit Registration Form
+  registerForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearAlerts();
 
-    const email = authEmailInput.value.trim().toLowerCase();
-    if (!email) return;
+    const formData = new FormData();
+    formData.append('name', regName.value);
+    formData.append('email', regEmail.value);
+    formData.append('phone', regPhone.value);
+    formData.append('password', regPassword.value);
+    if (regPhoto.files && regPhoto.files[0]) {
+      formData.append('photo', regPhoto.files[0]);
+    }
 
-    sendOtpBtn.disabled = true;
-    sendOtpBtn.innerHTML = `<span>Sending 6-digit OTP...</span>`;
+    regSubmitBtn.disabled = true;
+    regSubmitBtn.innerHTML = `<span>Saving profile & sending OTP...</span>`;
 
     try {
-      const res = await fetch('/api/auth/send-otp', {
+      const res = await fetch('/api/auth/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, mode: authMode })
+        body: formData
       });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to submit registration');
 
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to send OTP code.');
-      }
+      targetEmail = regEmail.value.trim().toLowerCase();
+      displayTargetEmail.innerText = targetEmail;
+      otpFlowTitle.innerText = 'We sent a 6-digit verification code for registration to:';
+      verifyOtpBtnText.innerText = 'Verify & Complete Registration';
 
-      targetEmail = email;
-      displayTargetEmail.innerText = email;
-      otpFlowTitle.innerText = authMode === 'register'
-        ? 'Verifying email for registration:'
-        : 'Verifying registered account login:';
-
-      emailStep.style.display = 'none';
+      registerStep.style.display = 'none';
       otpStep.style.display = 'block';
 
-      otpDigits.forEach(input => input.value = '');
+      otpDigits.forEach(i => i.value = '');
       otpDigits[0].focus();
-
       startResendCountdown();
-      showAlert(otpAlert, `A 6-digit OTP was sent to ${email} for ${authMode === 'register' ? 'registration' : 'login'}.`, 'success');
+      showAlert(otpAlert, `A 6-digit verification code has been sent to ${targetEmail}`, 'success');
     } catch (err) {
-      showAlert(authAlert, err.message, 'error');
+      showAlert(registerAlert, err.message, 'error');
     } finally {
-      sendOtpBtn.disabled = false;
-      sendOtpBtn.innerHTML = `
-        <span id="sendOtpBtnText">${authMode === 'register' ? 'Register with OTP' : 'Log In with OTP'}</span>
+      regSubmitBtn.disabled = false;
+      regSubmitBtn.innerHTML = `
+        <span>Register & Send OTP</span>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="9 18 15 12 9 6"/>
         </svg>
@@ -202,14 +217,66 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  // 2. Submit Login Form
+  loginForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    clearAlerts();
+
+    loginSubmitBtn.disabled = true;
+    loginSubmitBtn.innerHTML = `<span>Verifying credentials & sending OTP...</span>`;
+
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: loginName.value,
+          email: loginEmail.value,
+          phone: loginPhone.value,
+          password: loginPassword.value
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Login verification failed');
+
+      targetEmail = loginEmail.value.trim().toLowerCase();
+      displayTargetEmail.innerText = targetEmail;
+      otpFlowTitle.innerText = 'Credentials verified! Enter the 6-digit OTP sent to:';
+      verifyOtpBtnText.innerText = 'Verify OTP & Access LifeTrace';
+
+      loginStep.style.display = 'none';
+      otpStep.style.display = 'block';
+
+      otpDigits.forEach(i => i.value = '');
+      otpDigits[0].focus();
+      startResendCountdown();
+      showAlert(otpAlert, `Credentials matched! 6-digit OTP sent to ${targetEmail}`, 'success');
+    } catch (err) {
+      showAlert(loginAlert, err.message, 'error');
+    } finally {
+      loginSubmitBtn.disabled = false;
+      loginSubmitBtn.innerHTML = `
+        <span>Verify Credentials & Send OTP</span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="9 18 15 12 9 6"/>
+        </svg>
+      `;
+    }
+  });
+
+  // Back from OTP step to edit
   changeEmailBtn.addEventListener('click', () => {
     clearInterval(countdownInterval);
     otpStep.style.display = 'none';
-    emailStep.style.display = 'block';
-    authEmailInput.focus();
+    if (authMode === 'register') {
+      registerStep.style.display = 'block';
+    } else {
+      loginStep.style.display = 'block';
+    }
     clearAlerts();
   });
 
+  // Resend OTP Action
   resendOtpBtn.addEventListener('click', async () => {
     if (!targetEmail) return;
     clearAlerts();
@@ -252,7 +319,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 1000);
   }
 
-  // 6-digit inputs auto-jump & paste
+  // 6-digit auto jump and paste support
   otpDigits.forEach((input, idx) => {
     input.addEventListener('input', (e) => {
       const val = e.target.value.replace(/[^0-9]/g, '');
@@ -271,14 +338,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     input.addEventListener('paste', (e) => {
       e.preventDefault();
-      const pastedData = (e.clipboardData || window.clipboardData).getData('text');
-      const digits = pastedData.replace(/[^0-9]/g, '').slice(0, 6);
+      const pasted = (e.clipboardData || window.clipboardData).getData('text');
+      const digits = pasted.replace(/[^0-9]/g, '').slice(0, 6);
       if (digits.length > 0) {
         digits.split('').forEach((char, i) => {
           if (otpDigits[i]) otpDigits[i].value = char;
         });
-        const nextIndex = Math.min(digits.length, otpDigits.length - 1);
-        otpDigits[nextIndex].focus();
+        const nextIdx = Math.min(digits.length, otpDigits.length - 1);
+        otpDigits[nextIdx].focus();
         checkAndAutoSubmitOtp();
       }
     });
@@ -289,13 +356,12 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function checkAndAutoSubmitOtp() {
-    const code = getEnteredOtp();
-    if (code.length === 6) {
+    if (getEnteredOtp().length === 6) {
       verifyOtpBtn.click();
     }
   }
 
-  // Verify OTP Code
+  // 3. Verify OTP
   otpForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearAlerts();
@@ -313,13 +379,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const res = await fetch('/api/auth/verify-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: targetEmail, token })
+        body: JSON.stringify({ email: targetEmail, token, mode: authMode })
       });
       const data = await res.json();
-
-      if (!res.ok) {
-        throw new Error(data.error || 'Verification failed. Incorrect or expired OTP code.');
-      }
+      if (!res.ok) throw new Error(data.error || 'Verification failed. Incorrect or expired OTP code.');
 
       currentSession = {
         session: data.session,
@@ -333,7 +396,7 @@ document.addEventListener('DOMContentLoaded', () => {
       showAlert(otpAlert, err.message, 'error');
     } finally {
       verifyOtpBtn.disabled = false;
-      verifyOtpBtn.innerHTML = `<span>${authMode === 'register' ? 'Verify & Create Account' : 'Verify & Log In'}</span>`;
+      verifyOtpBtn.innerHTML = `<span>${authMode === 'register' ? 'Verify & Complete Registration' : 'Verify & Log In'}</span>`;
     }
   });
 
@@ -369,7 +432,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ==========================================
-  // DASHBOARD & SEARCH OPERATIONS
+  // DASHBOARD & FILE OPERATIONS
   // ==========================================
 
   function updateDatePreview() {

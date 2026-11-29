@@ -10,11 +10,26 @@ if (!fs.existsSync(dataDir)) {
 
 const db = new Database(dbPath);
 
-// Enable WAL mode for better concurrency
+// Enable WAL mode for high concurrency
 db.pragma('journal_mode = WAL');
 
-// Create lifetrace files table
+// 1. Create users table with name, phone, password_hash, photo_path, email, email_verified
 db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT UNIQUE NOT NULL,
+    phone TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    photo_path TEXT DEFAULT '',
+    email_verified INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+
+  -- 2. Create lifetrace files table
   CREATE TABLE IF NOT EXISTS files (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
