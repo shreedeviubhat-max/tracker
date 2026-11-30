@@ -1,15 +1,11 @@
 services:
   - type: web
-    name: lifetrace-backend
+    name: lifetrace
     env: node
     buildCommand: npm install
     startCommand: npm start
     envVars:
       - key: NODE_ENV
         value: production
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_ANON_KEY
-        sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
+      - key: MONGODB_URI
         sync: false
