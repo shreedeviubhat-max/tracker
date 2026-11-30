@@ -11,7 +11,6 @@ const db = require('./database');
 const { extractDocumentText } = require('./extractor');
 const { generateEmbedding } = require('./embeddings');
 const { searchFiles } = require('./search');
-const { supabaseAdmin, supabasePublic } = require('./supabase');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -49,31 +48,6 @@ const upload = multer({
   limits: { fileSize: 50 * 1024 * 1024 } // 50MB limit
 });
 
-// Public healthcheck endpoint for hosting providers
-app.get('/api/health', (req, res) => {
-  res.json({
-    status: 'ok',
-    uptime: process.uptime(),
-    timestamp: new Date().toISOString(),
-    environment: process.env.NODE_ENV || 'development',
-    isServerless: !!isServerless
-  });
-});
-
-// Serve static frontend files
-app.use(express.static(path.join(__dirname, '..', 'frontend')));
-
-// Serve raw uploads safely
-app.use('/uploads', express.static(uploadsDir));
-
-// Rate limiting map for OTP requests in memory
-const otpRateLimitMap = new Map();
-const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 60 seconds per email request
-
-// In-memory pending registrations before OTP verification
-// Map: email -> { name, phone, passwordHash, photoPath, timestamp }
-const pendingRegistrations = new Map();
-
 // Helper: validate standard email
 function isValidEmail(email) {
   if (!email || typeof email !== 'string') return false;
@@ -81,26 +55,11 @@ function isValidEmail(email) {
   return regex.test(email.trim().toLowerCase());
 }
 
-// Helper: extract user token and return user ID safely
-async function resolveAuthUser(req) {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.split(' ')[1];
-    const client = supabaseAdmin || supabasePublic;
-    if (client) {
-      try {
-        const { data: { user }, error } = await client.auth.getUser(token);
-        if (user && !error) {
-          return { id: user.id, email: user.email };
-        }
-      } catch (e) {
-        // Fall back to token string or body user_id
-      }
-    }
-  }
-
-  const reqUserId = req.body?.user_id || req.query?.user_id || req.headers['x-user-id'] || 'default_user';
-  return { id: reqUserId, email: req.headers['x-user-email'] || reqUserId };
+// Helper: extract user identity safely from request headers/body
+function resolveAuthUser(req) {
+  const reqUserId = req.headers['x-user-id'] || req.body?.user_id || req.query?.user_id || 'default_user';
+  const reqEmail = req.headers['x-user-email'] || req.body?.user_email || reqUserId;
+  return { id: reqUserId, email: reqEmail };
 }
 
 // Compute unified embedding
@@ -117,24 +76,29 @@ function computeFileEmbedding(description, extractedText, tags = []) {
   return generateEmbedding(combinedText);
 }
 
-// ==========================================
-// AUTHENTICATION & OTP ENDPOINTS
-// ==========================================
-
-/**
- * Public config endpoint for frontend
- */
-app.get('/api/auth/config', (req, res) => {
+// Health check endpoint
+app.get('/api/health', (req, res) => {
   res.json({
-    supabaseUrl: process.env.SUPABASE_URL || '',
-    supabaseAnonKey: process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || ''
+    status: 'ok',
+    uptime: process.uptime(),
+    timestamp: new Date().toISOString()
   });
 });
 
+// Serve static frontend files
+app.use(express.static(path.join(__dirname, '..', 'frontend')));
+
+// Serve raw uploads safely
+app.use('/uploads', express.static(uploadsDir));
+
+// ==========================================
+// DIRECT AUTHENTICATION ENDPOINTS (NO OTP)
+// ==========================================
+
 /**
- * 1. Registration Initiation:
+ * 1. Direct Registration:
  * Fields: name, email, phone, password, photo (optional)
- * Validates uniqueness, stores pending registration, and sends 6-digit OTP via Supabase
+ * Validates uniqueness, hashes password, saves user immediately to database and logs in!
  */
 app.post('/api/auth/register', upload.single('photo'), async (req, res) => {
   try {
@@ -155,7 +119,7 @@ app.post('/api/auth/register', upload.single('photo'), async (req, res) => {
 
     const cleanEmail = email.trim().toLowerCase();
 
-    // Check if user is already registered in local database
+    // Check if user is already registered
     const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
     if (existing) {
       return res.status(400).json({
@@ -163,65 +127,53 @@ app.post('/api/auth/register', upload.single('photo'), async (req, res) => {
       });
     }
 
-    // Rate limit check
-    const lastRequestTime = otpRateLimitMap.get(cleanEmail);
-    const now = Date.now();
-    if (lastRequestTime && (now - lastRequestTime) < RATE_LIMIT_WINDOW_MS) {
-      const waitSeconds = Math.ceil((RATE_LIMIT_WINDOW_MS - (now - lastRequestTime)) / 1000);
-      return res.status(429).json({
-        error: `Email rate limit: please wait ${waitSeconds} seconds before requesting a new OTP.`
-      });
-    }
-
     // Hash password
     const passwordHash = await bcrypt.hash(password, 10);
     const photoPath = req.file ? req.file.path : '';
+    const userId = uuidv4();
+    const now = new Date().toISOString();
 
-    // Save to pending registrations
-    pendingRegistrations.set(cleanEmail, {
-      name: name.trim(),
-      email: cleanEmail,
-      phone: phone.trim(),
-      passwordHash: passwordHash,
-      photoPath: photoPath,
-      timestamp: now
-    });
+    // Save directly to database
+    db.prepare(`
+      INSERT INTO users (id, name, email, phone, password_hash, photo_path, email_verified, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run(
+      userId,
+      name.trim(),
+      cleanEmail,
+      phone.trim(),
+      passwordHash,
+      photoPath,
+      now,
+      now
+    );
 
-    // Send OTP via Supabase Auth
-    const client = supabaseAdmin || supabasePublic;
-    if (client) {
-      const { error } = await client.auth.signInWithOtp({
+    const photoUrl = photoPath ? `/uploads/${path.basename(photoPath)}` : null;
+
+    res.status(201).json({
+      message: 'Account created successfully!',
+      session: {
+        access_token: 'lifetrace_token_' + userId + '_' + Date.now()
+      },
+      user: {
+        id: userId,
+        name: name.trim(),
         email: cleanEmail,
-        options: { shouldCreateUser: true }
-      });
-      if (error) {
-        console.error('Supabase OTP send error:', error);
-        if (error.message && error.message.toLowerCase().includes('rate limit')) {
-          return res.status(429).json({
-            error: 'Supabase email rate limit exceeded. Please wait a few minutes or configure custom SMTP in Supabase settings.'
-          });
-        }
-        return res.status(400).json({ error: error.message });
+        phone: phone.trim(),
+        photo_url: photoUrl,
+        created_at: now
       }
-    }
-
-    otpRateLimitMap.set(cleanEmail, now);
-
-    res.json({
-      message: 'Account details saved! A 6-digit OTP has been sent to your email for verification.',
-      email: cleanEmail,
-      mode: 'register'
     });
   } catch (err) {
     console.error('Register error:', err);
-    res.status(500).json({ error: 'Failed to initiate registration: ' + err.message });
+    res.status(500).json({ error: 'Failed to create account: ' + err.message });
   }
 });
 
 /**
- * 2. Login Initiation:
+ * 2. Direct Login:
  * Fields: name, email, phone, password
- * Validates credentials against stored user profile, then sends 6-digit OTP to registered email
+ * Validates credentials directly and logs the user in immediately!
  */
 app.post('/api/auth/login', async (req, res) => {
   try {
@@ -256,45 +208,28 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Incorrect password. Please try again.' });
     }
 
-    // Verify phone match (flexible match)
-    if (user.phone.replace(/[^0-9]/g, '') !== phone.trim().replace(/[^0-9]/g, '')) {
-      return res.status(401).json({ error: 'Phone number does not match your registered records.' });
+    // Verify phone match (digits only comparison)
+    const storedPhoneClean = (user.phone || '').replace(/[^0-9]/g, '');
+    const enteredPhoneClean = phone.trim().replace(/[^0-9]/g, '');
+    if (storedPhoneClean && enteredPhoneClean && storedPhoneClean !== enteredPhoneClean) {
+      return res.status(401).json({ error: 'Phone number does not match registered account records.' });
     }
 
-    // Rate limit check
-    const lastRequestTime = otpRateLimitMap.get(cleanEmail);
-    const now = Date.now();
-    if (lastRequestTime && (now - lastRequestTime) < RATE_LIMIT_WINDOW_MS) {
-      const waitSeconds = Math.ceil((RATE_LIMIT_WINDOW_MS - (now - lastRequestTime)) / 1000);
-      return res.status(429).json({
-        error: `Email rate limit: please wait ${waitSeconds} seconds before requesting a new OTP.`
-      });
-    }
-
-    // Send OTP via Supabase Auth
-    const client = supabaseAdmin || supabasePublic;
-    if (client) {
-      const { error } = await client.auth.signInWithOtp({
-        email: cleanEmail,
-        options: { shouldCreateUser: false }
-      });
-      if (error) {
-        console.error('Supabase OTP send error:', error);
-        if (error.message && error.message.toLowerCase().includes('rate limit')) {
-          return res.status(429).json({
-            error: 'Supabase email rate limit exceeded. Please wait a few minutes or configure custom SMTP in Supabase settings.'
-          });
-        }
-        return res.status(400).json({ error: error.message });
-      }
-    }
-
-    otpRateLimitMap.set(cleanEmail, now);
+    const photoUrl = user.photo_path ? `/uploads/${path.basename(user.photo_path)}` : null;
 
     res.json({
-      message: 'Credentials verified! A 6-digit OTP has been sent to your email.',
-      email: cleanEmail,
-      mode: 'login'
+      message: 'Login successful!',
+      session: {
+        access_token: 'lifetrace_token_' + user.id + '_' + Date.now()
+      },
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        photo_url: photoUrl,
+        created_at: user.created_at
+      }
     });
   } catch (err) {
     console.error('Login error:', err);
@@ -303,159 +238,10 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 /**
- * 3. Verify 6-Digit Email OTP (for both Register and Login):
- * Finalizes account creation on registration, or logs in returning user.
+ * 3. Logout API
  */
-app.post('/api/auth/verify-otp', async (req, res) => {
-  try {
-    const { email, token, mode } = req.body;
-    if (!email || !isValidEmail(email)) {
-      return res.status(400).json({ error: 'Invalid email address.' });
-    }
-
-    const cleanToken = (token || '').toString().trim();
-    if (!cleanToken || cleanToken.length !== 6 || !/^\d{6}$/.test(cleanToken)) {
-      return res.status(400).json({ error: 'Please enter a valid 6-digit OTP code.' });
-    }
-
-    const cleanEmail = email.trim().toLowerCase();
-
-    // Supabase verifyOtp
-    const client = supabaseAdmin || supabasePublic;
-    let authUser = null;
-    let sessionData = null;
-
-    if (client) {
-      const { data, error } = await client.auth.verifyOtp({
-        email: cleanEmail,
-        token: cleanToken,
-        type: 'email'
-      });
-
-      if (error) {
-        console.error('OTP verification failed:', error);
-        return res.status(400).json({ error: error.message || 'Invalid or expired OTP code.' });
-      }
-      authUser = data.user;
-      sessionData = data.session;
-    }
-
-    const now = new Date().toISOString();
-
-    // If registration mode: save new user to database
-    if (mode === 'register' || pendingRegistrations.has(cleanEmail)) {
-      const pending = pendingRegistrations.get(cleanEmail);
-      const userId = authUser?.id || uuidv4();
-
-      if (pending) {
-        db.prepare(`
-          INSERT OR REPLACE INTO users (id, name, email, phone, password_hash, photo_path, email_verified, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
-        `).run(
-          userId,
-          pending.name,
-          cleanEmail,
-          pending.phone,
-          pending.passwordHash,
-          pending.photoPath,
-          now,
-          now
-        );
-        pendingRegistrations.delete(cleanEmail);
-      }
-    }
-
-    // Fetch user details from database
-    const userRecord = db.prepare('SELECT id, name, email, phone, photo_path, created_at FROM users WHERE email = ?').get(cleanEmail) || {
-      id: authUser?.id || cleanEmail,
-      name: cleanEmail.split('@')[0],
-      email: cleanEmail,
-      phone: '',
-      photo_path: ''
-    };
-
-    res.json({
-      message: 'Authentication successful',
-      session: {
-        access_token: sessionData?.access_token || 'local_session_' + Date.now(),
-        refresh_token: sessionData?.refresh_token,
-        expires_at: sessionData?.expires_at
-      },
-      user: {
-        id: userRecord.id,
-        name: userRecord.name,
-        email: userRecord.email,
-        phone: userRecord.phone,
-        photo_url: userRecord.photo_path ? `/uploads/${path.basename(userRecord.photo_path)}` : null,
-        created_at: userRecord.created_at
-      }
-    });
-  } catch (err) {
-    console.error('Error verifying OTP:', err);
-    res.status(500).json({ error: 'OTP verification failed: ' + err.message });
-  }
-});
-
-/**
- * 4. Resend OTP
- */
-app.post('/api/auth/send-otp', async (req, res) => {
-  try {
-    const { email, mode } = req.body;
-    if (!email || !isValidEmail(email)) {
-      return res.status(400).json({ error: 'Please provide a valid email address.' });
-    }
-
-    const cleanEmail = email.trim().toLowerCase();
-    const lastRequestTime = otpRateLimitMap.get(cleanEmail);
-    const now = Date.now();
-    if (lastRequestTime && (now - lastRequestTime) < RATE_LIMIT_WINDOW_MS) {
-      const waitSeconds = Math.ceil((RATE_LIMIT_WINDOW_MS - (now - lastRequestTime)) / 1000);
-      return res.status(429).json({
-        error: `Please wait ${waitSeconds} seconds before requesting a new OTP.`
-      });
-    }
-
-    const client = supabaseAdmin || supabasePublic;
-    if (client) {
-      const { error } = await client.auth.signInWithOtp({
-        email: cleanEmail,
-        options: { shouldCreateUser: mode === 'register' }
-      });
-      if (error) {
-        if (error.message && error.message.toLowerCase().includes('rate limit')) {
-          return res.status(429).json({
-            error: 'Supabase email rate limit exceeded. Please wait a few minutes or configure custom SMTP in Supabase settings.'
-          });
-        }
-        return res.status(400).json({ error: error.message });
-      }
-    }
-
-    otpRateLimitMap.set(cleanEmail, now);
-    res.json({ message: 'Fresh 6-digit OTP code sent.', email: cleanEmail });
-  } catch (err) {
-    res.status(500).json({ error: 'Failed to resend OTP: ' + err.message });
-  }
-});
-
-/**
- * 5. Logout API
- */
-app.post('/api/auth/logout', async (req, res) => {
-  try {
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1];
-      const client = supabaseAdmin || supabasePublic;
-      if (client) {
-        await client.auth.admin?.signOut?.(token).catch(() => {});
-      }
-    }
-    res.json({ message: 'Logged out successfully' });
-  } catch (err) {
-    res.json({ message: 'Logged out' });
-  }
+app.post('/api/auth/logout', (req, res) => {
+  res.json({ message: 'Logged out successfully' });
 });
 
 // ==========================================
@@ -471,7 +257,7 @@ app.post('/api/files/upload', upload.single('file'), async (req, res) => {
       return res.status(400).json({ error: 'No file uploaded' });
     }
 
-    const authUser = await resolveAuthUser(req);
+    const authUser = resolveAuthUser(req);
     const userId = authUser.id;
     const originalFilename = req.file.originalname;
     const storagePath = req.file.path;
@@ -554,7 +340,7 @@ app.post('/api/files/upload', upload.single('file'), async (req, res) => {
 app.patch('/api/files/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const authUser = await resolveAuthUser(req);
+    const authUser = resolveAuthUser(req);
     const userId = authUser.id;
 
     const file = db.prepare('SELECT * FROM files WHERE id = ? AND user_id = ?').get(id, userId);
@@ -621,7 +407,7 @@ app.patch('/api/files/:id', async (req, res) => {
 app.get('/api/search', async (req, res) => {
   try {
     const query = req.query.q || '';
-    const authUser = await resolveAuthUser(req);
+    const authUser = resolveAuthUser(req);
     const userId = authUser.id;
 
     const results = searchFiles(userId, query);
@@ -642,7 +428,7 @@ app.get('/api/search', async (req, res) => {
 app.get('/api/files/:id/download', async (req, res) => {
   try {
     const { id } = req.params;
-    const authUser = await resolveAuthUser(req);
+    const authUser = resolveAuthUser(req);
     const userId = authUser.id;
 
     const file = db.prepare('SELECT * FROM files WHERE id = ? AND user_id = ?').get(id, userId);
@@ -666,7 +452,7 @@ app.get('/api/files/:id/download', async (req, res) => {
 app.delete('/api/files/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const authUser = await resolveAuthUser(req);
+    const authUser = resolveAuthUser(req);
     const userId = authUser.id;
 
     const file = db.prepare('SELECT * FROM files WHERE id = ? AND user_id = ?').get(id, userId);

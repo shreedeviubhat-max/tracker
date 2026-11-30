@@ -11,7 +11,7 @@
 </head>
 <body>
 
-  <!-- ================= AUTH VIEW ================= -->
+  <!-- ================= AUTH VIEW (DIRECT REGISTER & LOGIN) ================= -->
   <div id="authScreen" class="auth-wrapper">
     <div class="auth-card">
       <div class="auth-brand">
@@ -21,7 +21,7 @@
           </svg>
         </div>
         <h2 id="authHeading">Create an Account</h2>
-        <p class="auth-subtitle" id="authSubheading">Register with your profile details & verify email via OTP</p>
+        <p class="auth-subtitle" id="authSubheading">Register with your profile details to access LifeTrace</p>
       </div>
 
       <!-- Segmented Tabs: Register / Log In -->
@@ -30,8 +30,7 @@
         <button type="button" class="tab-btn" id="tabLogin">Log In</button>
       </div>
 
-      <!-- Step 1A: REGISTRATION FORM -->
-      <!-- Fields: Name, Email, Phone, Password, Photo (Optional) -->
+      <!-- 1. REGISTRATION FORM (Name, Email, Phone, Password, Photo) -->
       <div id="registerStep">
         <form id="registerForm" enctype="multipart/form-data">
           <!-- Full Name -->
@@ -65,7 +64,7 @@
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>
               </svg>
-              <input type="tel" id="regPhone" placeholder="e.g. +91 9876543210" required />
+              <input type="tel" id="regPhone" placeholder="e.g. 9876543210" required />
             </div>
           </div>
 
@@ -95,7 +94,7 @@
           <div id="registerAlert" class="auth-alert" style="display: none;"></div>
 
           <button type="submit" id="regSubmitBtn" class="btn-primary w-full">
-            <span>Register & Send OTP</span>
+            <span>Register & Open LifeTrace</span>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="9 18 15 12 9 6"/>
             </svg>
@@ -108,8 +107,7 @@
         </div>
       </div>
 
-      <!-- Step 1B: LOGIN FORM -->
-      <!-- Fields: Name, Email, Phone, Password -->
+      <!-- 2. LOGIN FORM (Name, Email, Phone, Password) -->
       <div id="loginStep" style="display: none;">
         <form id="loginForm">
           <!-- Full Name -->
@@ -162,7 +160,7 @@
           <div id="loginAlert" class="auth-alert" style="display: none;"></div>
 
           <button type="submit" id="loginSubmitBtn" class="btn-primary w-full">
-            <span>Verify Credentials & Send OTP</span>
+            <span>Log In to LifeTrace</span>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="9 18 15 12 9 6"/>
             </svg>
@@ -175,42 +173,8 @@
         </div>
       </div>
 
-      <!-- Step 2: 6-DIGIT OTP VERIFICATION SCREEN -->
-      <div id="otpStep" style="display: none;">
-        <div class="otp-header">
-          <p class="otp-intro" id="otpFlowTitle">We sent a 6-digit verification code to:</p>
-          <div class="verified-email-badge">
-            <span id="displayTargetEmail">user@example.com</span>
-            <button id="changeEmailBtn" class="link-btn" title="Back to edit details">Change</button>
-          </div>
-        </div>
-
-        <form id="otpForm">
-          <label class="otp-label">Enter 6-Digit OTP</label>
-          <div class="otp-inputs-row" id="otpContainer">
-            <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" class="otp-digit" data-index="0" autofocus autocomplete="one-time-code" />
-            <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" class="otp-digit" data-index="1" />
-            <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" class="otp-digit" data-index="2" />
-            <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" class="otp-digit" data-index="3" />
-            <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" class="otp-digit" data-index="4" />
-            <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" class="otp-digit" data-index="5" />
-          </div>
-
-          <div id="otpAlert" class="auth-alert" style="display: none;"></div>
-
-          <button type="submit" id="verifyOtpBtn" class="btn-primary w-full">
-            <span id="verifyOtpBtnText">Verify & Access LifeTrace</span>
-          </button>
-
-          <div class="resend-section">
-            <span id="timerText" class="timer-text">Resend code in <strong id="countdownNumber">60</strong>s</span>
-            <button type="button" id="resendOtpBtn" class="link-btn" style="display: none;">Resend OTP</button>
-          </div>
-        </form>
-      </div>
-
       <div class="auth-footer">
-        <span>Protected by LifeTrace Security & Supabase Auth</span>
+        <span>Protected by LifeTrace Security</span>
       </div>
     </div>
   </div>
@@ -239,7 +203,7 @@
             <div id="activeUserEmail" class="user-email-subtitle">user@example.com</div>
           </div>
         </div>
-        <div class="status-indicator online">Cloud Synced</div>
+        <div class="status-indicator online">Active</div>
         <button id="logoutBtn" class="btn-secondary btn-sm" title="Log out of this device">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>

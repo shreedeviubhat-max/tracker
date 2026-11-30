@@ -1,6 +1,6 @@
-// LifeTrace Authentication & Contextual Memory Controller
-// Registration: Name, Email, Phone, Password, Photo (Optional) + OTP Verification
-// Login: Name, Email, Phone, Password + OTP Verification
+// LifeTrace Direct Authentication & Contextual Memory Controller
+// Direct Registration: Name, Email, Phone, Password, Photo (Optional) -> Log In
+// Direct Login: Name, Email, Phone, Password -> Log In
 
 document.addEventListener('DOMContentLoaded', () => {
   const SESSION_STORAGE_KEY = 'lifetrace_session';
@@ -38,20 +38,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const loginAlert = document.getElementById('loginAlert');
   const toRegisterBtn = document.getElementById('toRegisterBtn');
 
-  // OTP Verification Elements
-  const otpStep = document.getElementById('otpStep');
-  const otpFlowTitle = document.getElementById('otpFlowTitle');
-  const otpForm = document.getElementById('otpForm');
-  const displayTargetEmail = document.getElementById('displayTargetEmail');
-  const changeEmailBtn = document.getElementById('changeEmailBtn');
-  const otpDigits = document.querySelectorAll('.otp-digit');
-  const verifyOtpBtn = document.getElementById('verifyOtpBtn');
-  const verifyOtpBtnText = document.getElementById('verifyOtpBtnText');
-  const otpAlert = document.getElementById('otpAlert');
-  const resendOtpBtn = document.getElementById('resendOtpBtn');
-  const timerText = document.getElementById('timerText');
-  const countdownNumber = document.getElementById('countdownNumber');
-
   // Dashboard Header Profile Elements
   const activeUserName = document.getElementById('activeUserName');
   const activeUserEmail = document.getElementById('activeUserEmail');
@@ -84,11 +70,20 @@ document.addEventListener('DOMContentLoaded', () => {
   const editDescription = document.getElementById('editDescription');
   const editTags = document.getElementById('editTags');
 
-  let countdownInterval = null;
-  let remainingSeconds = 60;
-  let targetEmail = '';
+  // Helper: Safely parse JSON
+  async function safeParseJson(res) {
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch (e) {
+      if (!res.ok) {
+        throw new Error(`Server returned error (${res.status}): ${res.statusText || 'Error processing request'}`);
+      }
+      throw new Error(`Invalid response received from server.`);
+    }
+  }
 
-  // Mode Switcher: Register <-> Login
+  // Switch between Register and Login tabs
   function setAuthMode(mode) {
     authMode = mode;
     clearAlerts();
@@ -97,10 +92,9 @@ document.addEventListener('DOMContentLoaded', () => {
       tabRegister.classList.add('active');
       tabLogin.classList.remove('active');
       authHeading.innerText = 'Create an Account';
-      authSubheading.innerText = 'Register with your profile details & verify email via OTP';
+      authSubheading.innerText = 'Register with your profile details to access LifeTrace';
       registerStep.style.display = 'block';
       loginStep.style.display = 'none';
-      otpStep.style.display = 'none';
     } else {
       tabLogin.classList.add('active');
       tabRegister.classList.remove('active');
@@ -108,7 +102,6 @@ document.addEventListener('DOMContentLoaded', () => {
       authSubheading.innerText = 'Enter your name, email, phone & password to log in';
       registerStep.style.display = 'none';
       loginStep.style.display = 'block';
-      otpStep.style.display = 'none';
     }
   }
 
@@ -120,7 +113,6 @@ document.addEventListener('DOMContentLoaded', () => {
   function clearAlerts() {
     registerAlert.style.display = 'none';
     loginAlert.style.display = 'none';
-    otpAlert.style.display = 'none';
   }
 
   function showAlert(element, message, type = 'error') {
@@ -167,20 +159,7 @@ document.addEventListener('DOMContentLoaded', () => {
     loadFiles();
   }
 
-  // Helper: Safely parse JSON from fetch responses even if hosting returns HTML 404/502
-  async function safeParseJson(res) {
-    const text = await res.text();
-    try {
-      return JSON.parse(text);
-    } catch (e) {
-      if (!res.ok) {
-        throw new Error(`Server returned error (${res.status}): ${res.statusText || 'The server returned an HTML error page. Please check backend hosting logs.'}`);
-      }
-      throw new Error(`Invalid response received from server: ${text.slice(0, 100)}...`);
-    }
-  }
-
-  // 1. Submit Registration Form
+  // 1. Submit Registration Form -> Direct Login
   registerForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearAlerts();
@@ -195,7 +174,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     regSubmitBtn.disabled = true;
-    regSubmitBtn.innerHTML = `<span>Saving profile & sending OTP...</span>`;
+    regSubmitBtn.innerHTML = `<span>Creating your account...</span>`;
 
     try {
       const res = await fetch('/api/auth/register', {
@@ -205,24 +184,20 @@ document.addEventListener('DOMContentLoaded', () => {
       const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to submit registration');
 
-      targetEmail = regEmail.value.trim().toLowerCase();
-      displayTargetEmail.innerText = targetEmail;
-      otpFlowTitle.innerText = 'We sent a 6-digit verification code for registration to:';
-      verifyOtpBtnText.innerText = 'Verify & Complete Registration';
+      // Save session directly
+      currentSession = {
+        session: data.session,
+        user: data.user
+      };
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(currentSession));
 
-      registerStep.style.display = 'none';
-      otpStep.style.display = 'block';
-
-      otpDigits.forEach(i => i.value = '');
-      otpDigits[0].focus();
-      startResendCountdown();
-      showAlert(otpAlert, `A 6-digit verification code has been sent to ${targetEmail}`, 'success');
+      showDashboard(data.user);
     } catch (err) {
       showAlert(registerAlert, err.message, 'error');
     } finally {
       regSubmitBtn.disabled = false;
       regSubmitBtn.innerHTML = `
-        <span>Register & Send OTP</span>
+        <span>Register & Open LifeTrace</span>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="9 18 15 12 9 6"/>
         </svg>
@@ -230,13 +205,13 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // 2. Submit Login Form
+  // 2. Submit Login Form -> Direct Login
   loginForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearAlerts();
 
     loginSubmitBtn.disabled = true;
-    loginSubmitBtn.innerHTML = `<span>Verifying credentials & sending OTP...</span>`;
+    loginSubmitBtn.innerHTML = `<span>Logging in...</span>`;
 
     try {
       const res = await fetch('/api/auth/login', {
@@ -252,24 +227,20 @@ document.addEventListener('DOMContentLoaded', () => {
       const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Login verification failed');
 
-      targetEmail = loginEmail.value.trim().toLowerCase();
-      displayTargetEmail.innerText = targetEmail;
-      otpFlowTitle.innerText = 'Credentials verified! Enter the 6-digit OTP sent to:';
-      verifyOtpBtnText.innerText = 'Verify OTP & Access LifeTrace';
+      // Save session directly
+      currentSession = {
+        session: data.session,
+        user: data.user
+      };
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(currentSession));
 
-      loginStep.style.display = 'none';
-      otpStep.style.display = 'block';
-
-      otpDigits.forEach(i => i.value = '');
-      otpDigits[0].focus();
-      startResendCountdown();
-      showAlert(otpAlert, `Credentials matched! 6-digit OTP sent to ${targetEmail}`, 'success');
+      showDashboard(data.user);
     } catch (err) {
       showAlert(loginAlert, err.message, 'error');
     } finally {
       loginSubmitBtn.disabled = false;
       loginSubmitBtn.innerHTML = `
-        <span>Verify Credentials & Send OTP</span>
+        <span>Log In to LifeTrace</span>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="9 18 15 12 9 6"/>
         </svg>
@@ -277,156 +248,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // Back from OTP step to edit
-  changeEmailBtn.addEventListener('click', () => {
-    clearInterval(countdownInterval);
-    otpStep.style.display = 'none';
-    if (authMode === 'register') {
-      registerStep.style.display = 'block';
-    } else {
-      loginStep.style.display = 'block';
-    }
-    clearAlerts();
-  });
-
-  // Resend OTP Action
-  resendOtpBtn.addEventListener('click', async () => {
-    if (!targetEmail) return;
-    clearAlerts();
-    resendOtpBtn.disabled = true;
-
-    try {
-      const res = await fetch('/api/auth/send-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: targetEmail, mode: authMode })
-      });
-      const data = await safeParseJson(res);
-      if (!res.ok) throw new Error(data.error);
-
-      startResendCountdown();
-      showAlert(otpAlert, 'A fresh 6-digit OTP has been sent to your email.', 'success');
-    } catch (err) {
-      showAlert(otpAlert, err.message, 'error');
-    } finally {
-      resendOtpBtn.disabled = false;
-    }
-  });
-
-  function startResendCountdown() {
-    clearInterval(countdownInterval);
-    remainingSeconds = 60;
-    countdownNumber.innerText = remainingSeconds;
-    timerText.style.display = 'inline';
-    resendOtpBtn.style.display = 'none';
-
-    countdownInterval = setInterval(() => {
-      remainingSeconds--;
-      if (remainingSeconds <= 0) {
-        clearInterval(countdownInterval);
-        timerText.style.display = 'none';
-        resendOtpBtn.style.display = 'inline';
-      } else {
-        countdownNumber.innerText = remainingSeconds;
-      }
-    }, 1000);
-  }
-
-  // 6-digit auto jump and paste support
-  otpDigits.forEach((input, idx) => {
-    input.addEventListener('input', (e) => {
-      const val = e.target.value.replace(/[^0-9]/g, '');
-      input.value = val.slice(0, 1);
-      if (input.value && idx < otpDigits.length - 1) {
-        otpDigits[idx + 1].focus();
-      }
-      checkAndAutoSubmitOtp();
-    });
-
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Backspace' && !input.value && idx > 0) {
-        otpDigits[idx - 1].focus();
-      }
-    });
-
-    input.addEventListener('paste', (e) => {
-      e.preventDefault();
-      const pasted = (e.clipboardData || window.clipboardData).getData('text');
-      const digits = pasted.replace(/[^0-9]/g, '').slice(0, 6);
-      if (digits.length > 0) {
-        digits.split('').forEach((char, i) => {
-          if (otpDigits[i]) otpDigits[i].value = char;
-        });
-        const nextIdx = Math.min(digits.length, otpDigits.length - 1);
-        otpDigits[nextIdx].focus();
-        checkAndAutoSubmitOtp();
-      }
-    });
-  });
-
-  function getEnteredOtp() {
-    return Array.from(otpDigits).map(input => input.value).join('');
-  }
-
-  function checkAndAutoSubmitOtp() {
-    if (getEnteredOtp().length === 6) {
-      verifyOtpBtn.click();
-    }
-  }
-
-  // 3. Verify OTP
-  otpForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    clearAlerts();
-
-    const token = getEnteredOtp();
-    if (token.length !== 6) {
-      showAlert(otpAlert, 'Please enter all 6 digits of the OTP code.');
-      return;
-    }
-
-    verifyOtpBtn.disabled = true;
-    verifyOtpBtn.innerHTML = `<span>Verifying OTP code...</span>`;
-
-    try {
-      const res = await fetch('/api/auth/verify-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: targetEmail, token, mode: authMode })
-      });
-      const data = await safeParseJson(res);
-      if (!res.ok) throw new Error(data.error || 'Verification failed. Incorrect or expired OTP code.');
-
-      currentSession = {
-        session: data.session,
-        user: data.user
-      };
-      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(currentSession));
-
-      clearInterval(countdownInterval);
-      showDashboard(data.user);
-    } catch (err) {
-      showAlert(otpAlert, err.message, 'error');
-    } finally {
-      verifyOtpBtn.disabled = false;
-      verifyOtpBtn.innerHTML = `<span>${authMode === 'register' ? 'Verify & Complete Registration' : 'Verify & Log In'}</span>`;
-    }
-  });
-
   // Logout
-  logoutBtn.addEventListener('click', async () => {
-    if (!confirm('Are you sure you want to log out of this device?')) return;
-    try {
-      const token = currentSession?.session?.access_token;
-      if (token) {
-        await fetch('/api/auth/logout', {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-      }
-    } catch (e) {
-      console.warn('Logout notification error:', e);
-    }
+  logoutBtn.addEventListener('click', () => {
+    if (!confirm('Are you sure you want to log out of LifeTrace?')) return;
     localStorage.removeItem(SESSION_STORAGE_KEY);
     currentSession = null;
     showAuth();
@@ -674,7 +498,7 @@ document.addEventListener('DOMContentLoaded', () => {
           tags: editTags.value
         })
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error);
 
       closeEdit();
@@ -692,7 +516,7 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error);
       loadFiles(searchInput.value.trim());
     } catch (err) {
