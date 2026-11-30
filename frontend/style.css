@@ -666,15 +666,15 @@ input::placeholder, textarea::placeholder {
   color: var(--text-white);
 }
 
-/* Two-column Content Grid */
+/* Two-column Content Grid: Upload Column & View Files Column */
 .content-grid {
   display: grid;
-  grid-template-columns: 460px 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: 1.75rem;
   align-items: start;
 }
 
-@media (max-width: 1024px) {
+@media (max-width: 900px) {
   .content-grid {
     grid-template-columns: 1fr;
   }

@@ -3,9 +3,14 @@ const { File } = require('./models');
 const { generateEmbedding, cosineSimilarity } = require('./embeddings');
 
 /**
- * Multi-source intelligent search supporting both MongoDB Atlas & local database
+ * Intelligent search:
+ * Strictly prioritizes:
+ * 1. User-written description
+ * 2. User-given keywords / tags
+ * 3. Semantic AI embeddings of description & content
+ * (Filename is only considered as a fallback when description/tags do not match)
  */
-async function searchFiles(userId, query, limit = 20) {
+async function searchFiles(userId, query, limit = 30) {
   if (!userId) return [];
 
   // 1. Fetch files belonging to this user
@@ -44,12 +49,12 @@ async function searchFiles(userId, query, limit = 20) {
     } catch (e) {}
   }
 
-  // If no query string, return recent files
+  // If no query entered, return all recent files in upload order
   if (!query || !query.trim()) {
     return rawFiles.slice(0, limit).map(r => ({
       ...r,
       score: 1.0,
-      matchSource: 'Recent Files',
+      matchSource: 'Uploaded File',
       snippet: r.user_description || (r.extracted_text ? r.extracted_text.slice(0, 160) + '...' : '')
     }));
   }
@@ -61,75 +66,64 @@ async function searchFiles(userId, query, limit = 20) {
   const scoredFiles = [];
 
   for (const file of rawFiles) {
-    const filenameLower = (file.original_filename || '').toLowerCase();
     const descLower = (file.user_description || '').toLowerCase();
-    const extractedLower = (file.extracted_text || '').toLowerCase();
     const tagsLower = (file.tags || []).map(t => String(t).toLowerCase());
+    const extractedLower = (file.extracted_text || '').toLowerCase();
+    const filenameLower = (file.original_filename || '').toLowerCase();
     const fileVector = file.embedding || [];
 
-    let keywordScore = 0;
+    let descScore = 0;
+    let tagScore = 0;
     let matchSources = [];
     let relevantSnippet = '';
 
-    // 1. Filename match
-    if (filenameLower.includes(cleanQuery)) {
-      keywordScore += 4.0;
-      matchSources.push('File Name');
-    } else {
-      for (const t of queryTokens) {
-        if (filenameLower.includes(t)) {
-          keywordScore += 1.5;
-          if (!matchSources.includes('File Name')) matchSources.push('File Name');
-        }
-      }
-    }
-
-    // 2. User description match
+    // 1. PRIMARY MATCH: User Description
     if (descLower.includes(cleanQuery)) {
-      keywordScore += 5.0;
-      matchSources.push('User Description');
+      descScore += 10.0;
+      matchSources.push('Description Match');
       relevantSnippet = highlightSnippet(file.user_description, cleanQuery);
     } else {
       for (const t of queryTokens) {
         if (descLower.includes(t)) {
-          keywordScore += 2.0;
-          if (!matchSources.includes('User Description')) matchSources.push('User Description');
+          descScore += 3.5;
+          if (!matchSources.includes('Description Match')) matchSources.push('Description Match');
           if (!relevantSnippet) relevantSnippet = highlightSnippet(file.user_description, t);
         }
       }
     }
 
-    // 3. Tags match
+    // 2. PRIMARY MATCH: User Keywords / Tags
     for (const tag of tagsLower) {
       if (tag === cleanQuery || cleanQuery.includes(tag)) {
-        keywordScore += 3.5;
-        matchSources.push(`Tag (#${tag})`);
+        tagScore += 8.0;
+        matchSources.push(`Tag: #${tag}`);
       } else {
         for (const t of queryTokens) {
           if (tag.includes(t)) {
-            keywordScore += 1.5;
-            if (!matchSources.includes(`Tag (#${tag})`)) matchSources.push(`Tag (#${tag})`);
+            tagScore += 3.0;
+            if (!matchSources.includes(`Tag: #${tag}`)) matchSources.push(`Tag: #${tag}`);
           }
         }
       }
     }
 
-    // 4. Extracted document text
+    // 3. Extracted Document Content Match
+    let contentScore = 0;
     if (extractedLower.includes(cleanQuery)) {
-      keywordScore += 3.5;
-      matchSources.push('Extracted Content');
+      contentScore += 4.0;
+      matchSources.push('Content Match');
       if (!relevantSnippet) relevantSnippet = highlightSnippet(file.extracted_text, cleanQuery);
     } else {
       for (const t of queryTokens) {
         if (extractedLower.includes(t)) {
-          keywordScore += 1.2;
-          if (!matchSources.includes('Extracted Content')) matchSources.push('Extracted Content');
+          contentScore += 1.5;
+          if (!matchSources.includes('Content Match')) matchSources.push('Content Match');
           if (!relevantSnippet) relevantSnippet = highlightSnippet(file.extracted_text, t);
         }
       }
     }
 
-    // 5. Semantic Cosine Vector Similarity
+    // 4. Semantic AI Embedding Cosine Match
     let semanticScore = 0;
     if (fileVector && fileVector.length > 0) {
       semanticScore = cosineSimilarity(queryVector, fileVector);
@@ -138,8 +132,17 @@ async function searchFiles(userId, query, limit = 20) {
       }
     }
 
-    const totalScore = keywordScore + (semanticScore * 6.0);
+    // 5. LOW-PRIORITY FALLBACK: Filename (only if no description/tags hit, gives minor boost)
+    let filenameScore = 0;
+    if (filenameLower.includes(cleanQuery)) {
+      filenameScore += 1.5;
+      if (matchSources.length === 0) matchSources.push('Filename');
+    }
 
+    // Combined score: heavily weights description and keywords
+    const totalScore = descScore + tagScore + contentScore + (semanticScore * 6.0) + filenameScore;
+
+    // Must match either description, tags, extracted text, semantic meaning, or fallback filename
     if (totalScore > 0.6 || semanticScore > 0.28) {
       if (!relevantSnippet) {
         relevantSnippet = file.user_description || (file.extracted_text ? file.extracted_text.slice(0, 160) + '...' : '');
@@ -159,12 +162,13 @@ async function searchFiles(userId, query, limit = 20) {
         updated_at: file.updated_at,
         score: totalScore,
         semanticScore: semanticScore,
-        matchSources: matchSources.length > 0 ? matchSources : ['Semantic Context'],
+        matchSources: matchSources.length > 0 ? matchSources : ['Context Match'],
         snippet: relevantSnippet
       });
     }
   }
 
+  // Highest relevance score first
   scoredFiles.sort((a, b) => b.score - a.score);
   return scoredFiles.slice(0, limit);
 }
