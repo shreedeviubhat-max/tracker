@@ -1,32 +1,53 @@
-const db = require('./database');
+const { getIsMongoConnected, sqliteDb } = require('./database');
+const { File } = require('./models');
 const { generateEmbedding, cosineSimilarity } = require('./embeddings');
 
 /**
- * Perform intelligent search over user's files:
- * 1. Original file name
- * 2. User-written description
- * 3. Extracted text from PDFs and supported documents
- * 4. AI-generated embeddings of description and extracted content (semantic cosine search)
- * 5. User-defined tags
- * 
- * Strict privacy: Only search files belonging to userId
+ * Multi-source intelligent search supporting both MongoDB Atlas & local database
  */
-function searchFiles(userId, query, limit = 20) {
+async function searchFiles(userId, query, limit = 20) {
   if (!userId) return [];
+
+  // 1. Fetch files belonging to this user
+  let rawFiles = [];
+  if (getIsMongoConnected()) {
+    try {
+      const docs = await File.find({ user_id: userId }).sort({ created_at: -1 }).lean();
+      rawFiles = docs.map(d => ({
+        id: d._id.toString(),
+        user_id: d.user_id,
+        original_filename: d.original_filename,
+        storage_path: d.storage_path,
+        mime_type: d.mime_type,
+        file_size: d.file_size,
+        user_description: d.user_description,
+        extracted_text: d.extracted_text,
+        tags: d.tags || [],
+        embedding: d.embedding || [],
+        created_at: d.created_at,
+        updated_at: d.updated_at
+      }));
+    } catch (e) {
+      console.warn('Mongo search fallback to sqlite:', e.message);
+    }
+  }
+
+  // Fallback to SQLite if Mongo not connected or returned empty
+  if (rawFiles.length === 0 && sqliteDb) {
+    try {
+      const rows = sqliteDb.prepare('SELECT * FROM files WHERE user_id = ? ORDER BY created_at DESC').all(userId);
+      rawFiles = rows.map(r => ({
+        ...r,
+        tags: typeof r.tags === 'string' ? JSON.parse(r.tags || '[]') : (r.tags || []),
+        embedding: typeof r.embedding === 'string' ? JSON.parse(r.embedding || '[]') : (r.embedding || [])
+      }));
+    } catch (e) {}
+  }
+
+  // If no query string, return recent files
   if (!query || !query.trim()) {
-    // Return most recent files for this user
-    const stmt = db.prepare(`
-      SELECT id, user_id, original_filename, storage_path, mime_type, file_size,
-             user_description, extracted_text, tags, created_at, updated_at
-      FROM files
-      WHERE user_id = ?
-      ORDER BY created_at DESC
-      LIMIT ?
-    `);
-    const rows = stmt.all(userId, limit);
-    return rows.map(r => ({
+    return rawFiles.slice(0, limit).map(r => ({
       ...r,
-      tags: JSON.parse(r.tags || '[]'),
       score: 1.0,
       matchSource: 'Recent Files',
       snippet: r.user_description || (r.extracted_text ? r.extracted_text.slice(0, 160) + '...' : '')
@@ -37,24 +58,14 @@ function searchFiles(userId, query, limit = 20) {
   const queryTokens = cleanQuery.match(/\b[a-z0-9_-]+\b/g) || [];
   const queryVector = generateEmbedding(cleanQuery);
 
-  // Fetch all user's files to compute multi-factor scores and semantic similarity
-  const stmt = db.prepare(`
-    SELECT id, user_id, original_filename, storage_path, mime_type, file_size,
-           user_description, extracted_text, tags, embedding, created_at, updated_at
-    FROM files
-    WHERE user_id = ?
-  `);
-  const files = stmt.all(userId);
-
   const scoredFiles = [];
 
-  for (const file of files) {
+  for (const file of rawFiles) {
     const filenameLower = (file.original_filename || '').toLowerCase();
     const descLower = (file.user_description || '').toLowerCase();
     const extractedLower = (file.extracted_text || '').toLowerCase();
-    const tags = JSON.parse(file.tags || '[]');
-    const tagsLower = tags.map(t => String(t).toLowerCase());
-    const fileVector = JSON.parse(file.embedding || '[]');
+    const tagsLower = (file.tags || []).map(t => String(t).toLowerCase());
+    const fileVector = file.embedding || [];
 
     let keywordScore = 0;
     let matchSources = [];
@@ -73,7 +84,7 @@ function searchFiles(userId, query, limit = 20) {
       }
     }
 
-    // 2. User-written description match
+    // 2. User description match
     if (descLower.includes(cleanQuery)) {
       keywordScore += 5.0;
       matchSources.push('User Description');
@@ -88,7 +99,7 @@ function searchFiles(userId, query, limit = 20) {
       }
     }
 
-    // 3. User tags match
+    // 3. Tags match
     for (const tag of tagsLower) {
       if (tag === cleanQuery || cleanQuery.includes(tag)) {
         keywordScore += 3.5;
@@ -103,7 +114,7 @@ function searchFiles(userId, query, limit = 20) {
       }
     }
 
-    // 4. Extracted document text match
+    // 4. Extracted document text
     if (extractedLower.includes(cleanQuery)) {
       keywordScore += 3.5;
       matchSources.push('Extracted Content');
@@ -118,7 +129,7 @@ function searchFiles(userId, query, limit = 20) {
       }
     }
 
-    // 5. Semantic / vector similarity
+    // 5. Semantic Cosine Vector Similarity
     let semanticScore = 0;
     if (fileVector && fileVector.length > 0) {
       semanticScore = cosineSimilarity(queryVector, fileVector);
@@ -127,10 +138,8 @@ function searchFiles(userId, query, limit = 20) {
       }
     }
 
-    // Combined score: keyword boosts + weighted semantic cosine similarity
     const totalScore = keywordScore + (semanticScore * 6.0);
 
-    // Keep if either semantic similarity is strong OR keyword hit occurred
     if (totalScore > 0.6 || semanticScore > 0.28) {
       if (!relevantSnippet) {
         relevantSnippet = file.user_description || (file.extracted_text ? file.extracted_text.slice(0, 160) + '...' : '');
@@ -145,7 +154,7 @@ function searchFiles(userId, query, limit = 20) {
         file_size: file.file_size,
         user_description: file.user_description,
         extracted_text: file.extracted_text,
-        tags: tags,
+        tags: file.tags,
         created_at: file.created_at,
         updated_at: file.updated_at,
         score: totalScore,
@@ -156,7 +165,6 @@ function searchFiles(userId, query, limit = 20) {
     }
   }
 
-  // Rank by highest relevance score
   scoredFiles.sort((a, b) => b.score - a.score);
   return scoredFiles.slice(0, limit);
 }

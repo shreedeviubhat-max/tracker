@@ -52,25 +52,25 @@ async function runTests() {
   // - "Find my DBMS normalization material."
   // - "Show the notes I saved about database design."
   const q1 = "Where are my 3NF notes?";
-  const res1 = searchFiles(userId, q1);
+  const res1 = await searchFiles(userId, q1);
   console.log(`\nQuery: "${q1}"`);
   console.log(`Matched: ${res1.length} results. Top: ${res1[0]?.original_filename} (score: ${res1[0]?.score.toFixed(2)}, sources: ${res1[0]?.matchSources.join(', ')})`);
   assert(res1.length > 0 && res1[0].id === testFile1.id, 'Query 1 must find the normalization file');
 
   const q2 = "Find my DBMS normalization material.";
-  const res2 = searchFiles(userId, q2);
+  const res2 = await searchFiles(userId, q2);
   console.log(`\nQuery: "${q2}"`);
   console.log(`Matched: ${res2.length} results. Top: ${res2[0]?.original_filename} (score: ${res2[0]?.score.toFixed(2)}, sources: ${res2[0]?.matchSources.join(', ')})`);
   assert(res2.length > 0 && res2[0].id === testFile1.id, 'Query 2 must find the normalization file');
 
   const q3 = "Show the notes I saved about database design.";
-  const res3 = searchFiles(userId, q3);
+  const res3 = await searchFiles(userId, q3);
   console.log(`\nQuery: "${q3}"`);
   console.log(`Matched: ${res3.length} results. Top: ${res3[0]?.original_filename} (score: ${res3[0]?.score.toFixed(2)}, sources: ${res3[0]?.matchSources.join(', ')})`);
   assert(res3.length > 0 && res3[0].id === testFile1.id, 'Query 3 (semantic concept) must find the normalization file');
 
   // 3. Test Privacy & Account Isolation:
-  const bobResults = searchFiles(otherUserId, q1);
+  const bobResults = await searchFiles(otherUserId, q1);
   console.log(`\nAccount Isolation Test (Bob searching for Alice's files): ${bobResults.length} results returned`);
   assert.strictEqual(bobResults.length, 0, 'User Bob must NOT see files belonging to Alice');
 
@@ -92,7 +92,7 @@ async function runTests() {
   };
   insert.run(emptyFile);
 
-  const resEmptySearch = searchFiles(userId, "database design");
+  const resEmptySearch = await searchFiles(userId, "database design");
   const containsEmpty = resEmptySearch.some(r => r.id === emptyFile.id);
   assert(!containsEmpty, 'Empty file without description or extracted text must not match unrelated queries');
   console.log('✔ Test 4: Files without description or extracted content do not invent contents');
@@ -106,7 +106,7 @@ async function runTests() {
     WHERE id = ? AND user_id = ?
   `).run(updatedDesc, JSON.stringify(newVec), new Date().toISOString(), testFile1.id, userId);
 
-  const resAfterEdit = searchFiles(userId, 'Boyce-Codd proofs');
+  const resAfterEdit = await searchFiles(userId, 'Boyce-Codd proofs');
   assert(resAfterEdit.length > 0 && resAfterEdit[0].id === testFile1.id, 'Updated description must be searchable immediately');
   console.log(`✔ Test 5: Description edited and successfully re-indexed into search.`);
 

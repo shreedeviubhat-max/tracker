@@ -7,7 +7,8 @@ const bcrypt = require('bcryptjs');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const { v4: uuidv4 } = require('uuid');
 
-const db = require('./database');
+const { getIsMongoConnected, sqliteDb } = require('./database');
+const { User, File } = require('./models');
 const { extractDocumentText } = require('./extractor');
 const { generateEmbedding } = require('./embeddings');
 const { searchFiles } = require('./search');
@@ -80,6 +81,7 @@ function computeFileEmbedding(description, extractedText, tags = []) {
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
+    database: getIsMongoConnected() ? 'MongoDB Atlas' : 'SQLite Local',
     uptime: process.uptime(),
     timestamp: new Date().toISOString()
   });
@@ -92,13 +94,12 @@ app.use(express.static(path.join(__dirname, '..', 'frontend')));
 app.use('/uploads', express.static(uploadsDir));
 
 // ==========================================
-// DIRECT AUTHENTICATION ENDPOINTS (NO OTP)
+// DIRECT AUTHENTICATION (MONGODB ATLAS + SQLITE FALLBACK)
 // ==========================================
 
 /**
  * 1. Direct Registration:
- * Fields: name, email, phone, password, photo (optional)
- * Validates uniqueness, hashes password, saves user immediately to database and logs in!
+ * Saves new user to MongoDB Atlas (or SQLite fallback)
  */
 app.post('/api/auth/register', upload.single('photo'), async (req, res) => {
   try {
@@ -118,51 +119,67 @@ app.post('/api/auth/register', upload.single('photo'), async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
-
-    // Check if user is already registered
-    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
-    if (existing) {
-      return res.status(400).json({
-        error: 'This email is already registered. Please go to Log In instead.'
-      });
-    }
-
-    // Hash password
-    const passwordHash = await bcrypt.hash(password, 10);
     const photoPath = req.file ? req.file.path : '';
-    const userId = uuidv4();
+    const passwordHash = await bcrypt.hash(password, 10);
     const now = new Date().toISOString();
 
-    // Save directly to database
-    db.prepare(`
-      INSERT INTO users (id, name, email, phone, password_hash, photo_path, email_verified, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
-    `).run(
-      userId,
-      name.trim(),
-      cleanEmail,
-      phone.trim(),
-      passwordHash,
-      photoPath,
-      now,
-      now
-    );
+    let createdUser = null;
 
-    const photoUrl = photoPath ? `/uploads/${path.basename(photoPath)}` : null;
+    // A. If MongoDB Atlas is active
+    if (getIsMongoConnected()) {
+      const existingUser = await User.findOne({ email: cleanEmail });
+      if (existingUser) {
+        return res.status(400).json({ error: 'This email is already registered. Please go to Sign In.' });
+      }
 
-    res.status(201).json({
-      message: 'Account created successfully!',
-      session: {
-        access_token: 'lifetrace_token_' + userId + '_' + Date.now()
-      },
-      user: {
+      const doc = await User.create({
+        name: name.trim(),
+        email: cleanEmail,
+        phone: phone.trim(),
+        password_hash: passwordHash,
+        photo_path: photoPath,
+        email_verified: true
+      });
+
+      createdUser = {
+        id: doc._id.toString(),
+        name: doc.name,
+        email: doc.email,
+        phone: doc.phone,
+        photo_url: photoPath ? `/uploads/${path.basename(photoPath)}` : null,
+        created_at: doc.created_at
+      };
+    }
+
+    // B. SQLite Fallback if Mongo not configured
+    if (!createdUser && sqliteDb) {
+      const existing = sqliteDb.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
+      if (existing) {
+        return res.status(400).json({ error: 'This email is already registered. Please go to Sign In.' });
+      }
+
+      const userId = uuidv4();
+      sqliteDb.prepare(`
+        INSERT INTO users (id, name, email, phone, password_hash, photo_path, email_verified, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+      `).run(userId, name.trim(), cleanEmail, phone.trim(), passwordHash, photoPath, now, now);
+
+      createdUser = {
         id: userId,
         name: name.trim(),
         email: cleanEmail,
         phone: phone.trim(),
-        photo_url: photoUrl,
+        photo_url: photoPath ? `/uploads/${path.basename(photoPath)}` : null,
         created_at: now
-      }
+      };
+    }
+
+    res.status(201).json({
+      message: 'Account created successfully!',
+      session: {
+        access_token: 'lifetrace_token_' + createdUser.id + '_' + Date.now()
+      },
+      user: createdUser
     });
   } catch (err) {
     console.error('Register error:', err);
@@ -172,8 +189,7 @@ app.post('/api/auth/register', upload.single('photo'), async (req, res) => {
 
 /**
  * 2. Direct Login:
- * Fields: name, email, phone, password
- * Validates credentials directly and logs the user in immediately!
+ * Authenticates user against MongoDB Atlas (or SQLite fallback)
  */
 app.post('/api/auth/login', async (req, res) => {
   try {
@@ -182,23 +198,29 @@ app.post('/api/auth/login', async (req, res) => {
     if (!email || !isValidEmail(email)) {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
-    if (!name || !name.trim()) {
-      return res.status(400).json({ error: 'Please enter your name.' });
-    }
-    if (!phone || !phone.trim()) {
-      return res.status(400).json({ error: 'Please enter your phone number.' });
-    }
     if (!password) {
       return res.status(400).json({ error: 'Please enter your password.' });
     }
 
     const cleanEmail = email.trim().toLowerCase();
+    let user = null;
 
-    // Find registered user in database
-    const user = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
+    // A. Check MongoDB Atlas
+    if (getIsMongoConnected()) {
+      user = await User.findOne({ email: cleanEmail }).lean();
+      if (user) {
+        user.id = user._id.toString();
+      }
+    }
+
+    // B. Check SQLite Fallback
+    if (!user && sqliteDb) {
+      user = sqliteDb.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
+    }
+
     if (!user) {
       return res.status(404).json({
-        error: 'No account found with this email. Please register first.'
+        error: 'No account found with this email. Please create an account first.'
       });
     }
 
@@ -208,17 +230,17 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Incorrect password. Please try again.' });
     }
 
-    // Verify phone match (digits only comparison)
-    const storedPhoneClean = (user.phone || '').replace(/[^0-9]/g, '');
-    const enteredPhoneClean = phone.trim().replace(/[^0-9]/g, '');
-    if (storedPhoneClean && enteredPhoneClean && storedPhoneClean !== enteredPhoneClean) {
+    // Optional phone check
+    const storedPhone = (user.phone || '').replace(/[^0-9]/g, '');
+    const enteredPhone = (phone || '').replace(/[^0-9]/g, '');
+    if (storedPhone && enteredPhone && storedPhone !== enteredPhone) {
       return res.status(401).json({ error: 'Phone number does not match registered account records.' });
     }
 
     const photoUrl = user.photo_path ? `/uploads/${path.basename(user.photo_path)}` : null;
 
     res.json({
-      message: 'Login successful!',
+      message: 'Sign In successful!',
       session: {
         access_token: 'lifetrace_token_' + user.id + '_' + Date.now()
       },
@@ -271,10 +293,7 @@ app.post('/api/files/upload', upload.single('file'), async (req, res) => {
       if (Array.isArray(req.body.tags)) {
         tags = req.body.tags;
       } else if (typeof req.body.tags === 'string') {
-        tags = req.body.tags
-          .split(',')
-          .map(t => t.trim().replace(/^#/, ''))
-          .filter(Boolean);
+        tags = req.body.tags.split(',').map(t => t.trim().replace(/^#/, '')).filter(Boolean);
       }
     }
 
@@ -285,51 +304,81 @@ app.post('/api/files/upload', upload.single('file'), async (req, res) => {
     const embedding = computeFileEmbedding(userDescription, extractedText, tags);
 
     const now = new Date().toISOString();
-    const fileId = uuidv4();
+    let savedFile = null;
 
-    // Store in SQLite database
-    const insertStmt = db.prepare(`
-      INSERT INTO files (
-        id, user_id, original_filename, storage_path, mime_type, file_size,
-        user_description, extracted_text, tags, embedding, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    // A. Save to MongoDB Atlas
+    if (getIsMongoConnected()) {
+      const doc = await File.create({
+        user_id: userId,
+        original_filename: originalFilename,
+        storage_path: storagePath,
+        mime_type: mimeType,
+        file_size: fileSize,
+        user_description: userDescription,
+        extracted_text: extractedText,
+        tags: tags,
+        embedding: embedding
+      });
 
-    insertStmt.run(
-      fileId,
-      userId,
-      originalFilename,
-      storagePath,
-      mimeType,
-      fileSize,
-      userDescription,
-      extractedText,
-      JSON.stringify(tags),
-      JSON.stringify(embedding),
-      now,
-      now
-    );
+      savedFile = {
+        id: doc._id.toString(),
+        user_id: doc.user_id,
+        original_filename: doc.original_filename,
+        storage_path: doc.storage_path,
+        mime_type: doc.mime_type,
+        file_size: doc.file_size,
+        user_description: doc.user_description,
+        extracted_text: doc.extracted_text,
+        tags: doc.tags,
+        created_at: doc.created_at,
+        updated_at: doc.updated_at
+      };
+    }
 
-    const savedRecord = {
-      id: fileId,
-      user_id: userId,
-      original_filename: originalFilename,
-      storage_path: storagePath,
-      mime_type: mimeType,
-      file_size: fileSize,
-      user_description: userDescription,
-      extracted_text: extractedText,
-      tags: tags,
-      created_at: now,
-      updated_at: now
-    };
+    // B. Save to SQLite Fallback
+    if (!savedFile && sqliteDb) {
+      const fileId = uuidv4();
+      sqliteDb.prepare(`
+        INSERT INTO files (
+          id, user_id, original_filename, storage_path, mime_type, file_size,
+          user_description, extracted_text, tags, embedding, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        fileId,
+        userId,
+        originalFilename,
+        storagePath,
+        mimeType,
+        fileSize,
+        userDescription,
+        extractedText,
+        JSON.stringify(tags),
+        JSON.stringify(embedding),
+        now,
+        now
+      );
+
+      savedFile = {
+        id: fileId,
+        user_id: userId,
+        original_filename: originalFilename,
+        storage_path: storagePath,
+        mime_type: mimeType,
+        file_size: fileSize,
+        user_description: userDescription,
+        extracted_text: extractedText,
+        tags: tags,
+        created_at: now,
+        updated_at: now
+      };
+    }
 
     res.status(201).json({
       message: 'File saved successfully with context and embeddings',
-      file: savedRecord
+      file: savedFile
     });
   } catch (err) {
-    console.error('Error handling upload:', err);
+    console.error('Upload error:', err);
     res.status(500).json({ error: 'Failed to process file upload: ' + err.message });
   }
 });
@@ -343,60 +392,75 @@ app.patch('/api/files/:id', async (req, res) => {
     const authUser = resolveAuthUser(req);
     const userId = authUser.id;
 
-    const file = db.prepare('SELECT * FROM files WHERE id = ? AND user_id = ?').get(id, userId);
-    if (!file) {
-      return res.status(404).json({ error: 'File not found or access denied' });
-    }
-
-    let updatedDescription = file.user_description;
-    if (req.body.user_description !== undefined) {
-      updatedDescription = req.body.user_description.trim();
-    }
-
-    let updatedTags = JSON.parse(file.tags || '[]');
+    let updatedDescription = req.body.user_description !== undefined ? req.body.user_description.trim() : null;
+    let updatedTags = null;
     if (req.body.tags !== undefined) {
       if (Array.isArray(req.body.tags)) {
         updatedTags = req.body.tags;
       } else if (typeof req.body.tags === 'string') {
-        updatedTags = req.body.tags
-          .split(',')
-          .map(t => t.trim().replace(/^#/, ''))
-          .filter(Boolean);
+        updatedTags = req.body.tags.split(',').map(t => t.trim().replace(/^#/, '')).filter(Boolean);
       }
     }
 
-    const newEmbedding = computeFileEmbedding(updatedDescription, file.extracted_text, updatedTags);
-    const now = new Date().toISOString();
+    let updatedFile = null;
 
-    const updateStmt = db.prepare(`
-      UPDATE files
-      SET user_description = ?, tags = ?, embedding = ?, updated_at = ?
-      WHERE id = ? AND user_id = ?
-    `);
+    // A. Update in MongoDB Atlas
+    if (getIsMongoConnected()) {
+      const doc = await File.findOne({ _id: id, user_id: userId });
+      if (doc) {
+        if (updatedDescription !== null) doc.user_description = updatedDescription;
+        if (updatedTags !== null) doc.tags = updatedTags;
+        doc.embedding = computeFileEmbedding(doc.user_description, doc.extracted_text, doc.tags);
+        await doc.save();
 
-    updateStmt.run(
-      updatedDescription,
-      JSON.stringify(updatedTags),
-      JSON.stringify(newEmbedding),
-      now,
-      id,
-      userId
-    );
+        updatedFile = {
+          id: doc._id.toString(),
+          user_id: doc.user_id,
+          original_filename: doc.original_filename,
+          user_description: doc.user_description,
+          extracted_text: doc.extracted_text,
+          tags: doc.tags,
+          updated_at: doc.updated_at
+        };
+      }
+    }
+
+    // B. Update in SQLite
+    if (!updatedFile && sqliteDb) {
+      const file = sqliteDb.prepare('SELECT * FROM files WHERE id = ? AND user_id = ?').get(id, userId);
+      if (file) {
+        const desc = updatedDescription !== null ? updatedDescription : file.user_description;
+        const tags = updatedTags !== null ? updatedTags : JSON.parse(file.tags || '[]');
+        const embedding = computeFileEmbedding(desc, file.extracted_text, tags);
+        const now = new Date().toISOString();
+
+        sqliteDb.prepare(`
+          UPDATE files SET user_description = ?, tags = ?, embedding = ?, updated_at = ?
+          WHERE id = ? AND user_id = ?
+        `).run(desc, JSON.stringify(tags), JSON.stringify(embedding), now, id, userId);
+
+        updatedFile = {
+          id: file.id,
+          user_id: file.user_id,
+          original_filename: file.original_filename,
+          user_description: desc,
+          extracted_text: file.extracted_text,
+          tags: tags,
+          updated_at: now
+        };
+      }
+    }
+
+    if (!updatedFile) {
+      return res.status(404).json({ error: 'File not found or access denied' });
+    }
 
     res.json({
       message: 'File description and embeddings updated successfully',
-      file: {
-        id: file.id,
-        user_id: file.user_id,
-        original_filename: file.original_filename,
-        user_description: updatedDescription,
-        extracted_text: file.extracted_text,
-        tags: updatedTags,
-        updated_at: now
-      }
+      file: updatedFile
     });
   } catch (err) {
-    console.error('Error updating file:', err);
+    console.error('Update file error:', err);
     res.status(500).json({ error: 'Failed to update description: ' + err.message });
   }
 });
@@ -410,7 +474,7 @@ app.get('/api/search', async (req, res) => {
     const authUser = resolveAuthUser(req);
     const userId = authUser.id;
 
-    const results = searchFiles(userId, query);
+    const results = await searchFiles(userId, query);
     res.json({
       query: query,
       total: results.length,
@@ -431,7 +495,14 @@ app.get('/api/files/:id/download', async (req, res) => {
     const authUser = resolveAuthUser(req);
     const userId = authUser.id;
 
-    const file = db.prepare('SELECT * FROM files WHERE id = ? AND user_id = ?').get(id, userId);
+    let file = null;
+    if (getIsMongoConnected()) {
+      file = await File.findOne({ _id: id, user_id: userId }).lean();
+    }
+    if (!file && sqliteDb) {
+      file = sqliteDb.prepare('SELECT * FROM files WHERE id = ? AND user_id = ?').get(id, userId);
+    }
+
     if (!file) {
       return res.status(404).json({ error: 'File not found or permission denied' });
     }
@@ -455,7 +526,17 @@ app.delete('/api/files/:id', async (req, res) => {
     const authUser = resolveAuthUser(req);
     const userId = authUser.id;
 
-    const file = db.prepare('SELECT * FROM files WHERE id = ? AND user_id = ?').get(id, userId);
+    let file = null;
+    if (getIsMongoConnected()) {
+      file = await File.findOneAndDelete({ _id: id, user_id: userId });
+    }
+    if (!file && sqliteDb) {
+      file = sqliteDb.prepare('SELECT * FROM files WHERE id = ? AND user_id = ?').get(id, userId);
+      if (file) {
+        sqliteDb.prepare('DELETE FROM files WHERE id = ? AND user_id = ?').run(id, userId);
+      }
+    }
+
     if (!file) {
       return res.status(404).json({ error: 'File not found or permission denied' });
     }
@@ -464,7 +545,6 @@ app.delete('/api/files/:id', async (req, res) => {
       fs.unlinkSync(file.storage_path);
     }
 
-    db.prepare('DELETE FROM files WHERE id = ? AND user_id = ?').run(id, userId);
     res.json({ message: 'File deleted successfully' });
   } catch (err) {
     res.status(500).json({ error: 'Error deleting file: ' + err.message });
