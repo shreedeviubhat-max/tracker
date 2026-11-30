@@ -49,6 +49,17 @@ const upload = multer({
   limits: { fileSize: 50 * 1024 * 1024 } // 50MB limit
 });
 
+// Public healthcheck endpoint for hosting providers
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    uptime: process.uptime(),
+    timestamp: new Date().toISOString(),
+    environment: process.env.NODE_ENV || 'development',
+    isServerless: !!isServerless
+  });
+});
+
 // Serve static frontend files
 app.use(express.static(path.join(__dirname, '..', 'frontend')));
 
