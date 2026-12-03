@@ -32,7 +32,7 @@ This project is built to deploy on **Render** as a full-stack Web Service:
 - **Extracted Document Content**: Automatically extracts text from PDFs and text documents.
 - **Intelligent Semantic Search**: Fuses filename matching, description keywords, extracted text, and AI cosine embeddings. Finds files even when queries use different wording (e.g. *"Where are my 3NF notes?"*, *"Find my DBMS normalization material"*, *"Show notes about database design"*).
 
-### 2. Direct Account Access (No OTP Hassles)
+### 2. Direct Account Access 
 - **Fast Registration**: Name, Email, Phone, Password, and optional Profile Avatar.
 - **Instant Login**: Encrypted credential authentication with `bcrypt`.
 - **Account Isolation**: Privacy-preserving memory searches isolated per user.
